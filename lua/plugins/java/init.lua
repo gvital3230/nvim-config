@@ -81,16 +81,18 @@ local function detect_indent(buf)
   bo.softtabstop = 4
 end
 
--- ECJ (jdtls's compiler) false positives that javac/IntelliJ accept; matched against the message.
+-- ECJ (jdtls's compiler) false positives that javac/IntelliJ accept; Lua patterns matched against the message.
 local ignored_diagnostics = {
-  "cannot convert from Streamable<", -- Spring Data Page/Slice.map() inference
+  -- Spring Data Page/Slice.map() resolved as Streamable.map(); other Streamable conversions stay reported.
+  "^Type mismatch: cannot convert from Streamable<.*> to Page<",
+  "^Type mismatch: cannot convert from Streamable<.*> to Slice<",
 }
 
 local function filter_diagnostics(err, result, ctx)
   if result and result.diagnostics then
     result.diagnostics = vim.tbl_filter(function(d)
       for _, pat in ipairs(ignored_diagnostics) do
-        if d.message:find(pat, 1, true) then
+        if d.message:find(pat) then
           return false
         end
       end
