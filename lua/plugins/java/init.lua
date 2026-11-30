@@ -1,4 +1,50 @@
 local java_cfg_dir = vim.fn.stdpath("config") .. "/java"
+
+-- Newest installed sdkman JDK per major version, e.g. { [21] = "~/.sdkman/candidates/java/21.0.9-amzn", ... }.
+local function sdkman_jdks()
+  local best, best_version = {}, {}
+  for _, home in ipairs(vim.fn.glob(vim.fn.expand("~") .. "/.sdkman/candidates/java/*", false, true)) do
+    local version = vim.fs.basename(home):match("^[%d.]+")
+    local major = version and tonumber(version:match("^%d+"))
+    if major and (not best[major] or vim.version.cmp(version, best_version[major]) > 0) then
+      best[major], best_version[major] = home, version
+    end
+  end
+  return best
+end
+
+local jdks = sdkman_jdks()
+
+-- JVM to run Gradle on during import: org.gradle.java.home if the project sets it, else the newest
+-- Java the wrapper's Gradle version supports (https://docs.gradle.org/current/userguide/compatibility.html).
+local function gradle_java_home(root_dir)
+  local props = root_dir .. "/gradle.properties"
+  if vim.fn.filereadable(props) == 1 then
+    for _, line in ipairs(vim.fn.readfile(props)) do
+      local home = line:match("^%s*org%.gradle%.java%.home%s*=%s*(.-)%s*$")
+      if home and home ~= "" then
+        return vim.fn.expand(home)
+      end
+    end
+  end
+  local wrapper = root_dir .. "/gradle/wrapper/gradle-wrapper.properties"
+  if vim.fn.filereadable(wrapper) == 0 then
+    return
+  end
+  local version = table.concat(vim.fn.readfile(wrapper), "\n"):match("gradle%-([%d.]+)%-")
+  if not version then
+    return
+  end
+  local max_java = vim.version.lt(version, "7.3") and 11
+    or vim.version.lt(version, "8.5") and 17
+    or vim.version.lt(version, "9.1") and 21
+    or 25
+  for major = max_java, 8, -1 do
+    if jdks[major] then
+      return jdks[major]
+    end
+  end
+end
 local default_line_width = 150
 
 -- IntelliJ code scheme: the shared project scheme, else an exported scheme (<code_scheme>) in the root.
@@ -251,13 +297,21 @@ return {
     "mfussenegger/nvim-jdtls",
     opts = function(_, opts)
       -- Extend (not replace) LazyVim's cmd: it carries the lombok -javaagent.
-      vim.list_extend(opts.cmd, {
-        "--java-executable",
-        vim.fn.expand("~/.sdkman/candidates/java/21.0.8-amzn/bin/java"),
-      })
+      -- jdtls 1.63+ needs Java 25 to run, independent of the projects' JDKs.
+      if jdks[25] then
+        vim.list_extend(opts.cmd, { "--java-executable", jdks[25] .. "/bin/java" })
+      end
+
+      -- Projects pick the matching JavaSE-N from their build file; 21 for those that don't say.
+      local runtimes = {}
+      for major, home in pairs(jdks) do
+        local name = major <= 8 and ("JavaSE-1." .. major) or ("JavaSE-" .. major)
+        table.insert(runtimes, { name = name, path = home, default = major == 21 or nil })
+      end
 
       opts.settings = vim.tbl_deep_extend("force", opts.settings or {}, {
         java = {
+          configuration = { runtimes = runtimes },
           -- Eclipse compiler problem severities (IntelliJ doesn't flag these).
           settings = { url = java_cfg_dir .. "/jdtls.prefs" },
           errors = { incompleteClasspath = { severity = "ignore" } },
@@ -275,6 +329,10 @@ return {
           return config
         end
         config.settings = vim.deepcopy(config.settings)
+        local gradle_home = gradle_java_home(config.root_dir)
+        if gradle_home then
+          config.settings.java.import = { gradle = { java = { home = gradle_home } } }
+        end
         config.settings.java.format = {
           settings = {
             url = write_formatter_profile(config.root_dir, opts.project_name(config.root_dir)),
