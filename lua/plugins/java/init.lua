@@ -243,6 +243,125 @@ function _G.JavaWinbar(win)
   return " " .. table.concat(parts, " › ")
 end
 
+-- Visibility icons & modifiers for Java in snacks.picker lsp_symbols (<leader>ss).
+local java_decl_types = {
+  method_declaration = true,
+  constructor_declaration = true,
+  compact_constructor_declaration = true,
+  field_declaration = true,
+  constant_declaration = true,
+  annotation_type_element_declaration = true,
+  enum_constant = true,
+  class_declaration = true,
+  interface_declaration = true,
+  enum_declaration = true,
+  record_declaration = true,
+  annotation_type_declaration = true,
+}
+
+local java_visibility = {
+  public = { icon = "", hl = "DiagnosticOk" },
+  protected = { icon = "", hl = "DiagnosticWarn" },
+  private = { icon = "", hl = "DiagnosticError" },
+  package = { icon = "󰏗", hl = "Comment" },
+}
+
+local function java_symbol_mods(buf, pos, encoding)
+  local ok, parser = pcall(vim.treesitter.get_parser, buf, "java")
+  if not ok or not parser then
+    return
+  end
+  local tree = (parser:parse() or {})[1]
+  if not tree then
+    return
+  end
+  local row, col = math.max(0, pos[1] - 1), math.max(0, pos[2] or 0)
+  -- pos[2] is an LSP character offset (utf-16 for jdtls); tree-sitter wants a byte column
+  local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+  if line and encoding ~= "utf-8" then
+    col = vim.str_byteindex(line, encoding or "utf-16", col, false)
+  end
+  local node = tree:root():named_descendant_for_range(row, col, row, col)
+  while node and not java_decl_types[node:type()] do
+    node = node:parent()
+  end
+  if not node then
+    return
+  end
+  if node:type() == "enum_constant" then
+    return "public", {}
+  end
+
+  local vis
+  local flags = {}
+  for child in node:iter_children() do
+    if child:type() == "modifiers" then
+      for mod in child:iter_children() do
+        local t = mod:type()
+        if t == "public" or t == "protected" or t == "private" then
+          vis = t
+        elseif t == "static" or t == "abstract" or t == "final" then
+          flags[t] = true
+        end
+      end
+      break
+    end
+  end
+  if not vis then
+    local parent = node:parent()
+    local pt = parent and parent:type()
+    -- Interface / annotation members are implicitly public unless marked private.
+    vis = (pt == "interface_body" or pt == "annotation_type_body") and "public" or "package"
+  end
+
+  local extras = {}
+  for _, flag in ipairs({ "static", "abstract", "final" }) do
+    if flags[flag] then
+      table.insert(extras, flag)
+    end
+  end
+  return vis, extras
+end
+
+local function format_java_symbol(item, picker)
+  local opts = picker.opts
+  local buf = item.buf or (picker.input and picker.input.filter and picker.input.filter.current_buf)
+  local kind = item.lsp_kind or item.kind or "Unknown"
+  if
+    opts.workspace
+    or not buf
+    or not vim.api.nvim_buf_is_loaded(buf)
+    or vim.bo[buf].filetype ~= "java"
+    or kind == "Package"
+    or not item.pos
+  then
+    return Snacks.picker.format.lsp_symbol(item, picker)
+  end
+
+  local vis, extras = java_symbol_mods(buf, item.pos, item.loc and item.loc.encoding)
+  if not vis then
+    return Snacks.picker.format.lsp_symbol(item, picker)
+  end
+
+  local ret = {}
+  if item.tree then
+    vim.list_extend(ret, Snacks.picker.format.tree(item, picker))
+  end
+  local icon_kind = opts.icons.kinds[kind] and kind or "Unknown"
+  ret[#ret + 1] = { opts.icons.kinds[icon_kind], "SnacksPickerIcon" .. icon_kind }
+  ret[#ret + 1] = { " " }
+  local v = java_visibility[vis]
+  ret[#ret + 1] = { v.icon, v.hl }
+  ret[#ret + 1] = { " " }
+  local name = vim.trim((item.name or ""):gsub("\r?\n", " "))
+  name = name == "" and (item.detail or "") or name
+  Snacks.picker.highlight.format(item, name, ret)
+  if #extras > 0 then
+    ret[#ret + 1] = { "  " .. table.concat(extras, " "), "Comment" }
+  end
+  return ret
+end
+
 vim.api.nvim_create_autocmd({ "BufWinEnter", "FileType" }, {
   callback = function(args)
     local win = vim.api.nvim_get_current_win()
@@ -273,6 +392,17 @@ vim.api.nvim_create_autocmd("FileType", {
 })
 
 return {
+  {
+    "folke/snacks.nvim",
+    optional = true,
+    opts = function(_, opts)
+      opts.picker = opts.picker or {}
+      opts.picker.sources = opts.picker.sources or {}
+      opts.picker.sources.lsp_symbols = vim.tbl_deep_extend("force", opts.picker.sources.lsp_symbols or {}, {
+        format = format_java_symbol,
+      })
+    end,
+  },
   {
     "nvim-lualine/lualine.nvim",
     optional = true,
