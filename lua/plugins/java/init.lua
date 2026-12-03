@@ -266,7 +266,7 @@ local java_visibility = {
   package = { icon = "󰏗", hl = "Comment" },
 }
 
-local function java_symbol_mods(buf, pos)
+local function java_symbol_mods(buf, pos, encoding)
   local ok, parser = pcall(vim.treesitter.get_parser, buf, "java")
   if not ok or not parser then
     return
@@ -276,6 +276,11 @@ local function java_symbol_mods(buf, pos)
     return
   end
   local row, col = math.max(0, pos[1] - 1), math.max(0, pos[2] or 0)
+  -- pos[2] is an LSP character offset (utf-16 for jdtls); tree-sitter wants a byte column
+  local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+  if line and encoding ~= "utf-8" then
+    col = vim.str_byteindex(line, encoding or "utf-16", col, false)
+  end
   local node = tree:root():named_descendant_for_range(row, col, row, col)
   while node and not java_decl_types[node:type()] do
     node = node:parent()
@@ -333,7 +338,7 @@ local function format_java_symbol(item, picker)
     return Snacks.picker.format.lsp_symbol(item, picker)
   end
 
-  local vis, extras = java_symbol_mods(buf, item.pos)
+  local vis, extras = java_symbol_mods(buf, item.pos, item.loc and item.loc.encoding)
   if not vis then
     return Snacks.picker.format.lsp_symbol(item, picker)
   end
