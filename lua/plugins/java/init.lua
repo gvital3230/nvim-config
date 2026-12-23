@@ -391,7 +391,13 @@ vim.api.nvim_create_autocmd("FileType", {
   end,
 })
 
+require("plugins.java.javadoc").setup()
+
 return {
+  {
+    "nvim-treesitter/nvim-treesitter",
+    opts = { ensure_installed = { "javadoc" } },
+  },
   {
     "folke/snacks.nvim",
     optional = true,
